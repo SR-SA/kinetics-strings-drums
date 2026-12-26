@@ -1,0 +1,1019 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kinetic Strings & Drums</title>
+  <style>
+    :root {
+      --bg: #0b0d12;
+      --panel: rgba(18, 21, 30, 0.78);
+      --border: rgba(255, 255, 255, 0.08);
+      --text: #e5e9f0;
+      --muted: #7c8599;
+      --accent: #6ee7b7;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    body, html {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 35%, #141926 0%, var(--bg) 75%);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: var(--text);
+    }
+
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      cursor: crosshair;
+    }
+
+    /* Minimal floating HUD */
+    .hud {
+      position: fixed;
+      top: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 14px;
+      background: var(--panel);
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      z-index: 10;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    }
+
+    .hud button {
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      padding: 6px 13px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+      letter-spacing: 0.02em;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .hud button:hover {
+      background: rgba(255, 255, 255, 0.14);
+      border-color: rgba(255, 255, 255, 0.24);
+    }
+
+    .hud button.active {
+      background: rgba(110, 231, 183, 0.18);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .hud .divider {
+      width: 1px;
+      height: 18px;
+      background: var(--border);
+      margin: 0 4px;
+    }
+
+    .hint {
+      position: fixed;
+      top: 72px;
+      left: 50%;
+      transform: translateX(-50%);
+      font-size: 12px;
+      color: var(--muted);
+      letter-spacing: 0.03em;
+      pointer-events: none;
+      transition: opacity 0.6s ease;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="hud">
+    <button id="btnSpawn">+ Orb</button>
+    <button id="btnClearOrbs">Clear Orbs</button>
+    <div class="divider"></div>
+    <button id="btnMotion" class="active">Motion: On</button>
+    <button id="btnChord">Tuning: E Min9</button>
+    <div class="divider"></div>
+    <button id="btnClearSheet">Clear Staff</button>
+  </div>
+
+  <div class="hint" id="hintText">
+    Swipe across strings &bull; Drag geometric drums to reposition &bull; Click empty space to launch an orb
+  </div>
+
+  <canvas id="stage"></canvas>
+
+  <script>
+    const canvas = document.getElementById('stage');
+    const ctx = canvas.getContext('2d');
+
+    let width = window.innerWidth;
+    let height = window.innerHeight;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    // Layout proportions
+    let sheetTop = 0;
+    let sheetHeight = 175;
+
+    // Audio Context & Synthesis
+    let audioCtx = null;
+    function ensureAudio() {
+      if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      }
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume();
+      }
+    }
+
+    // Tunings (6 strings from top to bottom: high to low)
+    const TUNINGS = [
+      {
+        name: 'Standard',
+        notes: [
+          { name: 'E4', freq: 329.63, staffStep: 2, color: '#60a5fa' },  // bottom line
+          { name: 'B3', freq: 246.94, staffStep: -1, color: '#818cf8' },
+          { name: 'G3', freq: 196.00, staffStep: -3, color: '#a78bfa' },
+          { name: 'D3', freq: 146.83, staffStep: -6, color: '#c084fc' },
+          { name: 'A2', freq: 110.00, staffStep: -9, color: '#e879f9' },
+          { name: 'E2', freq: 82.41,  staffStep: -12, color: '#f472b6' }
+        ]
+      },
+      {
+        name: 'E Min9',
+        notes: [
+          { name: 'F#4', freq: 369.99, staffStep: 3, color: '#34d399' },
+          { name: 'D4',  freq: 293.66, staffStep: 1, color: '#2dd4bf' },
+          { name: 'B3',  freq: 246.94, staffStep: -1, color: '#38bdf8' },
+          { name: 'G3',  freq: 196.00, staffStep: -3, color: '#818cf8' },
+          { name: 'B2',  freq: 123.47, staffStep: -8, color: '#a78bfa' },
+          { name: 'E2',  freq: 82.41,  staffStep: -12, color: '#f472b6' }
+        ]
+      },
+      {
+        name: 'Lydian',
+        notes: [
+          { name: 'E4',  freq: 329.63, staffStep: 2, color: '#fbbf24' },
+          { name: 'B3',  freq: 246.94, staffStep: -1, color: '#fb923c' },
+          { name: 'F#3', freq: 185.00, staffStep: -4, color: '#f87171' },
+          { name: 'D3',  freq: 146.83, staffStep: -6, color: '#e879f9' },
+          { name: 'A2',  freq: 110.00, staffStep: -9, color: '#a78bfa' },
+          { name: 'C3',  freq: 130.81, staffStep: -7, color: '#60a5fa' }
+        ]
+      }
+    ];
+    let currentTuningIdx = 1; // Default to lush E Min9
+
+    // Guitar Strings State
+    const strings = [];
+    // Drum Shapes State
+    const drums = [];
+    // Kinetic Orbs State
+    const orbs = [];
+    // Ripple FX
+    const ripples = [];
+    // Recorded Sheet Music Notes
+    const sheetNotes = [];
+
+    let motionEnabled = true;
+
+    function initLayout() {
+      width = window.innerWidth;
+      height = window.innerHeight;
+      canvas.width = width * dpr;
+      canvas.height = height * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      sheetHeight = Math.max(155, Math.min(195, height * 0.24));
+      sheetTop = height - sheetHeight;
+
+      const playAreaTop = 95;
+      const playAreaBottom = sheetTop - 35;
+      const stringZoneLeft = width * 0.12;
+      const stringZoneRight = width * 0.88;
+
+      const tuning = TUNINGS[currentTuningIdx].notes;
+
+      if (strings.length === 0) {
+        for (let i = 0; i < 6; i++) {
+          strings.push({
+            index: i,
+            x1: stringZoneLeft,
+            x2: stringZoneRight,
+            y: 0,
+            ctrlX: (stringZoneLeft + stringZoneRight) / 2,
+            ctrlY: 0,
+            vy: 0,
+            energy: 0,
+            lastTrigger: 0,
+            ...tuning[i]
+          });
+        }
+      }
+
+      const span = playAreaBottom - playAreaTop;
+      strings.forEach((s, i) => {
+        s.x1 = stringZoneLeft;
+        s.x2 = stringZoneRight;
+        s.y = playAreaTop + (span * (i + 0.6)) / 6.2;
+        s.ctrlY = s.y;
+        Object.assign(s, tuning[i]);
+      });
+
+      if (drums.length === 0) {
+        const cx = width / 2;
+        const cy = (playAreaTop + playAreaBottom) / 2;
+        drums.push(
+          {
+            id: 'kick',
+            label: 'KICK',
+            shape: 'circle',
+            x: cx - width * 0.22,
+            y: cy - span * 0.18,
+            radius: 34,
+            color: '#f43f5e',
+            staffStep: 1, // Bottom space F4 (Bass drum slot)
+            isPercussion: true,
+            pulse: 0,
+            angle: 0
+          },
+          {
+            id: 'snare',
+            label: 'SNARE',
+            shape: 'triangle',
+            x: cx + width * 0.22,
+            y: cy - span * 0.12,
+            radius: 34,
+            color: '#f59e0b',
+            staffStep: 5, // Middle space C5 (Snare slot)
+            isPercussion: true,
+            pulse: 0,
+            angle: 0
+          },
+          {
+            id: 'hihat',
+            label: 'HI-HAT',
+            shape: 'diamond',
+            x: cx - width * 0.14,
+            y: cy + span * 0.22,
+            radius: 30,
+            color: '#38bdf8',
+            staffStep: 9, // Top above line G5 (Hi-Hat x-note)
+            isPercussion: true,
+            pulse: 0,
+            angle: 0
+          },
+          {
+            id: 'tom',
+            label: 'TOM',
+            shape: 'hexagon',
+            x: cx + width * 0.15,
+            y: cy + span * 0.20,
+            radius: 32,
+            color: '#a855f7',
+            staffStep: 7, // E5 space
+            isPercussion: true,
+            pulse: 0,
+            angle: 0
+          }
+        );
+      } else {
+        drums.forEach(d => {
+          d.x = Math.max(60, Math.min(width - 60, d.x));
+          d.y = Math.max(90, Math.min(sheetTop - 50, d.y));
+        });
+      }
+    }
+
+    // Web Audio Plucked Guitar Synthesis
+    function playGuitarSound(freq, velocity = 1) {
+      ensureAudio();
+      const now = audioCtx.currentTime;
+
+      const master = audioCtx.createGain();
+      const peak = Math.min(0.35, 0.22 * velocity);
+      master.gain.setValueAtTime(0.001, now);
+      master.gain.linearRampToValueAtTime(peak, now + 0.006);
+      master.gain.exponentialRampToValueAtTime(0.0008, now + 2.4);
+
+      // Warm lowpass filter envelope simulating string damping
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(freq * 9, now);
+      filter.frequency.exponentialRampToValueAtTime(freq * 1.6, now + 1.4);
+      filter.Q.value = 1.2;
+
+      // Fundamental + harmonics
+      const osc1 = audioCtx.createOscillator();
+      const osc2 = audioCtx.createOscillator();
+      osc1.type = 'triangle';
+      osc2.type = 'sawtooth';
+      osc1.frequency.setValueAtTime(freq, now);
+      osc2.frequency.setValueAtTime(freq, now);
+      osc2.detune.setValueAtTime(3.5, now);
+
+      const osc2Gain = audioCtx.createGain();
+      osc2Gain.gain.setValueAtTime(0.38, now);
+      osc2Gain.gain.exponentialRampToValueAtTime(0.02, now + 0.45);
+
+      // Pluck transient burst
+      const bufferSize = audioCtx.sampleRate * 0.025;
+      const noiseBuffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+      const data = noiseBuffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        data[i] = (Math.random() * 2 - 1) * (1 - i / bufferSize);
+      }
+      const noise = audioCtx.createBufferSource();
+      noise.buffer = noiseBuffer;
+      const noiseGain = audioCtx.createGain();
+      noiseGain.gain.setValueAtTime(0.18, now);
+      noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.025);
+
+      osc1.connect(filter);
+      osc2.connect(osc2Gain);
+      osc2Gain.connect(filter);
+      noise.connect(noiseGain);
+      noiseGain.connect(filter);
+
+      filter.connect(master);
+      master.connect(audioCtx.destination);
+
+      osc1.start(now);
+      osc2.start(now);
+      noise.start(now);
+      osc1.stop(now + 2.45);
+      osc2.stop(now + 2.45);
+    }
+
+    // Web Audio Drum Synthesis
+    function playDrumSound(id) {
+      ensureAudio();
+      const now = audioCtx.currentTime;
+
+      if (id === 'kick') {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(145, now);
+        osc.frequency.exponentialRampToValueAtTime(38, now + 0.14);
+        gain.gain.setValueAtTime(0.65, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.45);
+      } else if (id === 'snare') {
+        // Tone body
+        const osc = audioCtx.createOscillator();
+        const oscGain = audioCtx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(185, now);
+        osc.frequency.exponentialRampToValueAtTime(95, now + 0.1);
+        oscGain.gain.setValueAtTime(0.32, now);
+        oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+        osc.connect(oscGain);
+        oscGain.connect(audioCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.18);
+
+        // Snare wires (filtered noise)
+        const bufLen = audioCtx.sampleRate * 0.22;
+        const buf = audioCtx.createBuffer(1, bufLen, audioCtx.sampleRate);
+        const out = buf.getChannelData(0);
+        for (let i = 0; i < bufLen; i++) out[i] = Math.random() * 2 - 1;
+        const white = audioCtx.createBufferSource();
+        white.buffer = buf;
+
+        const filter = audioCtx.createBiquadFilter();
+        filter.type = 'highpass';
+        filter.frequency.setValueAtTime(900, now);
+
+        const nGain = audioCtx.createGain();
+        nGain.gain.setValueAtTime(0.34, now);
+        nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.21);
+
+        white.connect(filter);
+        filter.connect(nGain);
+        nGain.connect(audioCtx.destination);
+        white.start(now);
+      } else if (id === 'hihat') {
+        const bufLen = audioCtx.sampleRate * 0.09;
+        const buf = audioCtx.createBuffer(1, bufLen, audioCtx.sampleRate);
+        const out = buf.getChannelData(0);
+        for (let i = 0; i < bufLen; i++) out[i] = (Math.random() * 2 - 1);
+        const white = audioCtx.createBufferSource();
+        white.buffer = buf;
+
+        const bandpass = audioCtx.createBiquadFilter();
+        bandpass.type = 'highpass';
+        bandpass.frequency.setValueAtTime(6500, now);
+
+        const gain = audioCtx.createGain();
+        gain.gain.setValueAtTime(0.26, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+
+        white.connect(bandpass);
+        bandpass.connect(gain);
+        gain.connect(audioCtx.destination);
+        white.start(now);
+      } else if (id === 'tom') {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(220, now);
+        osc.frequency.exponentialRampToValueAtTime(92, now + 0.25);
+        gain.gain.setValueAtTime(0.45, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.34);
+      }
+    }
+
+    // Add Note to Bottom Sheet Music
+    function recordNoteOnStaff({ label, staffStep, color, isPercussion = false, drumId = null }) {
+      const spawnX = width - 90;
+      sheetNotes.push({
+        x: spawnX,
+        label,
+        staffStep,
+        color,
+        isPercussion,
+        drumId,
+        alpha: 1,
+        scale: 1.5,
+        born: performance.now()
+      });
+      if (sheetNotes.length > 90) {
+        sheetNotes.shift();
+      }
+    }
+
+    function triggerString(s, xPos, dy = 14) {
+      const now = performance.now();
+      if (now - s.lastTrigger < 45) return;
+      s.lastTrigger = now;
+
+      s.ctrlX = Math.max(s.x1 + 30, Math.min(s.x2 - 30, xPos));
+      const amp = Math.sign(dy || 1) * Math.min(28, Math.max(12, Math.abs(dy) * 1.4));
+      s.vy = amp;
+      s.energy = 1.0;
+
+      playGuitarSound(s.freq, 1);
+      recordNoteOnStaff({
+        label: s.name,
+        staffStep: s.staffStep,
+        color: s.color,
+        isPercussion: false
+      });
+
+      ripples.push({
+        x: s.ctrlX,
+        y: s.y,
+        r: 4,
+        maxR: 38,
+        color: s.color,
+        alpha: 0.85
+      });
+    }
+
+    function triggerDrum(d) {
+      const now = performance.now();
+      if (d.lastTrigger && now - d.lastTrigger < 65) return;
+      d.lastTrigger = now;
+
+      d.pulse = 1.0;
+      playDrumSound(d.id);
+      recordNoteOnStaff({
+        label: d.label,
+        staffStep: d.staffStep,
+        color: d.color,
+        isPercussion: true,
+        drumId: d.id
+      });
+
+      ripples.push({
+        x: d.x,
+        y: d.y,
+        r: d.radius * 0.8,
+        maxR: d.radius * 2.3,
+        color: d.color,
+        alpha: 0.9
+      });
+    }
+
+    // Spawn a moving kinetic orb
+    function spawnOrb(x, y, vx, vy) {
+      const speed = 3.6 + Math.random() * 1.8;
+      const angle = Math.random() * Math.PI * 2;
+      orbs.push({
+        x: x ?? width * (0.25 + Math.random() * 0.5),
+        y: y ?? (120 + Math.random() * (sheetTop - 200)),
+        px: x ?? width * 0.5,
+        py: y ?? 200,
+        vx: vx ?? Math.cos(angle) * speed,
+        vy: vy ?? Math.sin(angle) * speed,
+        r: 7,
+        trail: [],
+        drumInside: new Set()
+      });
+    }
+
+    // Pointer Interaction State
+    const pointer = {
+      down: false,
+      x: 0,
+      y: 0,
+      px: 0,
+      py: 0,
+      draggingDrum: null,
+      dragMoved: false,
+      drumInside: new Set()
+    };
+
+    canvas.addEventListener('pointerdown', (e) => {
+      ensureAudio();
+      document.getElementById('hintText').style.opacity = '0';
+
+      const rect = canvas.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+
+      pointer.down = true;
+      pointer.x = pointer.px = x;
+      pointer.y = pointer.py = y;
+      pointer.dragMoved = false;
+
+      // Check if clicking a drum shape
+      for (let i = drums.length - 1; i >= 0; i--) {
+        const d = drums[i];
+        const dist = Math.hypot(x - d.x, y - d.y);
+        if (dist <= d.radius + 6) {
+          pointer.draggingDrum = d;
+          triggerDrum(d);
+          return;
+        }
+      }
+
+      // Check if clicking near a string directly
+      for (const s of strings) {
+        if (x >= s.x1 && x <= s.x2 && Math.abs(y - s.y) < 12) {
+          triggerString(s, x, 18);
+          return;
+        }
+      }
+    });
+
+    window.addEventListener('pointermove', (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+
+      pointer.px = pointer.x;
+      pointer.py = pointer.y;
+      pointer.x = x;
+      pointer.y = y;
+
+      if (pointer.draggingDrum) {
+        if (Math.hypot(x - pointer.px, y - pointer.py) > 2) {
+          pointer.dragMoved = true;
+        }
+        const prevY = pointer.draggingDrum.y;
+        pointer.draggingDrum.x = Math.max(45, Math.min(width - 45, x));
+        pointer.draggingDrum.y = Math.max(85, Math.min(sheetTop - 45, y));
+
+        // If the user drags a drum shape across a guitar string, pluck the string!
+        for (const s of strings) {
+          if (pointer.draggingDrum.x >= s.x1 && pointer.draggingDrum.x <= s.x2) {
+            if ((prevY < s.y && pointer.draggingDrum.y >= s.y) ||
+                (prevY > s.y && pointer.draggingDrum.y <= s.y)) {
+              triggerString(s, pointer.draggingDrum.x, pointer.draggingDrum.y - prevY);
+            }
+          }
+        }
+        return;
+      }
+
+      // Cursor moving across strings or drum shapes
+      checkCrossings(pointer.px, pointer.py, pointer.x, pointer.y, pointer.drumInside);
+    });
+
+    window.addEventListener('pointerup', () => {
+      // If user clicked in empty space without dragging a drum, spawn a kinetic orb
+      if (pointer.down && !pointer.draggingDrum && !pointer.dragMoved && pointer.y < sheetTop - 20 && pointer.y > 75) {
+        const nearString = strings.some(s => Math.abs(pointer.y - s.y) < 14);
+        if (!nearString) {
+          spawnOrb(pointer.x, pointer.y);
+        }
+      }
+      pointer.down = false;
+      pointer.draggingDrum = null;
+    });
+
+    // Crossing detector for both cursor and moving orbs
+    function checkCrossings(x1, y1, x2, y2, insideSet) {
+      if (Math.hypot(x2 - x1, y2 - y1) < 0.5) return;
+
+      // 1. Check string crossings
+      for (const s of strings) {
+        if (x2 >= s.x1 && x2 <= s.x2) {
+          const crossedDown = y1 < s.y && y2 >= s.y;
+          const crossedUp = y1 > s.y && y2 <= s.y;
+          if (crossedDown || crossedUp) {
+            triggerString(s, x2, y2 - y1);
+          }
+        }
+      }
+
+      // 2. Check drum shape intersections (trigger on entry)
+      for (const d of drums) {
+        const dist = Math.hypot(x2 - d.x, y2 - d.y);
+        if (dist <= d.radius + 5) {
+          if (!insideSet.has(d.id)) {
+            insideSet.add(d.id);
+            triggerDrum(d);
+          }
+        } else {
+          insideSet.delete(d.id);
+        }
+      }
+    }
+
+    // Polygon helper for drum shapes
+    function drawPolygon(cx, cy, radius, sides, rotation = 0) {
+      ctx.beginPath();
+      for (let i = 0; i < sides; i++) {
+        const theta = rotation + (i * Math.PI * 2) / sides;
+        const px = cx + Math.cos(theta) * radius;
+        const py = cy + Math.sin(theta) * radius;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+    }
+
+    // Draw Treble Clef & Bottom Sheet Music
+    function drawSheetMusic() {
+      // Sheet background panel
+      ctx.save();
+      ctx.fillStyle = 'rgba(10, 12, 18, 0.92)';
+      ctx.fillRect(0, sheetTop, width, sheetHeight);
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, sheetTop);
+      ctx.lineTo(width, sheetTop);
+      ctx.stroke();
+
+      const staffSpacing = 12; // 12px between staff lines (6px per diatonic step)
+      const stepSize = staffSpacing / 2;
+      const centerStaffY = sheetTop + sheetHeight * 0.46;
+      // 5 lines: steps 2, 4, 6, 8, 10 (where step 2 is bottom line E4, step 6 is middle line B4)
+      const bottomLineY = centerStaffY + 2 * staffSpacing;
+
+      // Draw 5 staff lines
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+      ctx.lineWidth = 1;
+      for (let line = 0; line < 5; line++) {
+        const ly = bottomLineY - line * staffSpacing;
+        ctx.beginPath();
+        ctx.moveTo(40, ly);
+        ctx.lineTo(width - 40, ly);
+        ctx.stroke();
+      }
+
+      // Clef & Percussion Key on the left
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+      ctx.font = '44px serif';
+      ctx.fillText('𝄞', 50, bottomLineY - 6);
+
+      // Playhead / entry bar on the right
+      const spawnX = width - 90;
+      ctx.strokeStyle = 'rgba(110, 231, 183, 0.35)';
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(spawnX, bottomLineY - 4 * staffSpacing - 18);
+      ctx.lineTo(spawnX, bottomLineY + 28);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Update & draw scrolling notes
+      for (let i = sheetNotes.length - 1; i >= 0; i--) {
+        const n = sheetNotes[i];
+        n.x -= 1.65;
+        n.scale += (1 - n.scale) * 0.18;
+
+        if (n.x < 95) {
+          n.alpha -= 0.04;
+        }
+        if (n.alpha <= 0) {
+          sheetNotes.splice(i, 1);
+          continue;
+        }
+
+        // Convert staffStep to Y (step 2 = bottomLineY)
+        const ny = bottomLineY - (n.staffStep - 2) * stepSize;
+
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, n.alpha);
+
+        // Draw Ledger Lines if note is below step 2 or above step 10
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+        ctx.lineWidth = 1.2;
+        if (n.staffStep <= 0) {
+          for (let st = 0; st >= n.staffStep; st -= 2) {
+            const ly = bottomLineY - (st - 2) * stepSize;
+            ctx.beginPath();
+            ctx.moveTo(n.x - 11, ly);
+            ctx.lineTo(n.x + 11, ly);
+            ctx.stroke();
+          }
+        } else if (n.staffStep >= 12) {
+          for (let st = 12; st <= n.staffStep; st += 2) {
+            const ly = bottomLineY - (st - 2) * stepSize;
+            ctx.beginPath();
+            ctx.moveTo(n.x - 11, ly);
+            ctx.lineTo(n.x + 11, ly);
+            ctx.stroke();
+          }
+        }
+
+        // Stem
+        const stemUp = n.staffStep < 6;
+        ctx.strokeStyle = n.color;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        if (stemUp) {
+          ctx.moveTo(n.x + 5, ny);
+          ctx.lineTo(n.x + 5, ny - 26);
+        } else {
+          ctx.moveTo(n.x - 5, ny);
+          ctx.lineTo(n.x - 5, ny + 26);
+        }
+        ctx.stroke();
+
+        // Notehead: X or Diamond for drums, Tilted Oval for guitar notes
+        ctx.fillStyle = n.color;
+        ctx.strokeStyle = n.color;
+        ctx.translate(n.x, ny);
+        ctx.scale(n.scale, n.scale);
+
+        if (n.isPercussion) {
+          if (n.drumId === 'hihat') {
+            // Classic X notehead for Hi-Hat
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(-5, -4);
+            ctx.lineTo(5, 4);
+            ctx.moveTo(5, -4);
+            ctx.lineTo(-5, 4);
+            ctx.stroke();
+          } else {
+            // Diamond notehead for Kick / Snare / Tom
+            ctx.beginPath();
+            ctx.moveTo(0, -5);
+            ctx.lineTo(6, 0);
+            ctx.lineTo(0, 5);
+            ctx.lineTo(-6, 0);
+            ctx.closePath();
+            ctx.fill();
+          }
+        } else {
+          // Standard tilted oval notehead
+          ctx.rotate(-0.32);
+          ctx.beginPath();
+          ctx.ellipse(0, 0, 6.5, 4.6, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        ctx.restore();
+
+        // Subtle note label below the staff
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, n.alpha * 0.75);
+        ctx.fillStyle = n.color;
+        ctx.font = '600 10px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(n.label, n.x, sheetTop + sheetHeight - 14);
+        ctx.restore();
+      }
+
+      ctx.restore();
+    }
+
+    // Main Render & Physics Loop
+    function animate() {
+      ctx.clearRect(0, 0, width, height);
+
+      // 1. Update & Draw Ripples
+      for (let i = ripples.length - 1; i >= 0; i--) {
+        const rp = ripples[i];
+        rp.r += (rp.maxR - rp.r) * 0.14;
+        rp.alpha *= 0.91;
+        if (rp.alpha < 0.02) {
+          ripples.splice(i, 1);
+          continue;
+        }
+        ctx.save();
+        ctx.strokeStyle = rp.color;
+        ctx.globalAlpha = rp.alpha;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(rp.x, rp.y, rp.r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 2. Update & Draw Guitar Strings
+      for (const s of strings) {
+        // Spring harmonic physics
+        const force = (s.y - s.ctrlY) * 0.38;
+        s.vy = (s.vy + force) * 0.86;
+        s.ctrlY += s.vy;
+        s.energy *= 0.96;
+
+        ctx.save();
+        // Glow when vibrating
+        if (s.energy > 0.05) {
+          ctx.shadowColor = s.color;
+          ctx.shadowBlur = 14 * s.energy;
+        }
+
+        ctx.strokeStyle = s.energy > 0.04 ? s.color : 'rgba(255, 255, 255, 0.25)';
+        ctx.lineWidth = 1.6 + s.index * 0.28 + s.energy * 1.6;
+
+        ctx.beginPath();
+        ctx.moveTo(s.x1, s.y);
+        ctx.quadraticCurveTo(s.ctrlX, s.ctrlY, s.x2, s.y);
+        ctx.stroke();
+        ctx.restore();
+
+        // String end pins & tuning labels
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+        ctx.beginPath();
+        ctx.arc(s.x1, s.y, 3, 0, Math.PI * 2);
+        ctx.arc(s.x2, s.y, 3, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = s.energy > 0.08 ? s.color : 'rgba(255, 255, 255, 0.35)';
+        ctx.font = '600 11px sans-serif';
+        ctx.textAlign = 'right';
+        ctx.fillText(s.name, s.x1 - 14, s.y + 4);
+      }
+
+      // 3. Update & Draw Geometric Drum Shapes
+      for (const d of drums) {
+        d.pulse *= 0.88;
+        d.angle += 0.006 + d.pulse * 0.06;
+        const r = d.radius + d.pulse * 9;
+
+        ctx.save();
+        ctx.shadowColor = d.color;
+        ctx.shadowBlur = 12 + d.pulse * 22;
+
+        ctx.fillStyle = 'rgba(15, 18, 28, 0.82)';
+        ctx.strokeStyle = d.color;
+        ctx.lineWidth = 2.2 + d.pulse * 2;
+
+        if (d.shape === 'circle') {
+          ctx.beginPath();
+          ctx.arc(d.x, d.y, r, 0, Math.PI * 2);
+        } else if (d.shape === 'triangle') {
+          drawPolygon(d.x, d.y, r * 1.12, 3, d.angle - Math.PI / 2);
+        } else if (d.shape === 'diamond') {
+          drawPolygon(d.x, d.y, r * 1.08, 4, d.angle);
+        } else if (d.shape === 'hexagon') {
+          drawPolygon(d.x, d.y, r, 6, d.angle);
+        }
+        ctx.fill();
+        ctx.stroke();
+
+        // Label inside drum shape
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '700 9px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(d.label, d.x, d.y);
+        ctx.restore();
+      }
+
+      // 4. Update & Draw Moving Kinetic Orbs
+      for (const orb of orbs) {
+        if (motionEnabled) {
+          orb.px = orb.x;
+          orb.py = orb.y;
+          orb.x += orb.vx;
+          orb.y += orb.vy;
+
+          // Bounce off playfield walls
+          const minX = width * 0.10;
+          const maxX = width * 0.90;
+          const minY = 82;
+          const maxY = sheetTop - 16;
+
+          if (orb.x < minX || orb.x > maxX) {
+            orb.vx *= -1;
+            orb.x = Math.max(minX, Math.min(maxX, orb.x));
+          }
+          if (orb.y < minY || orb.y > maxY) {
+            orb.vy *= -1;
+            orb.y = Math.max(minY, Math.min(maxY, orb.y));
+          }
+
+          // Check crossings with strings & drum shapes
+          checkCrossings(orb.px, orb.py, orb.x, orb.y, orb.drumInside);
+
+          orb.trail.push({ x: orb.x, y: orb.y });
+          if (orb.trail.length > 16) orb.trail.shift();
+        }
+
+        // Draw trail
+        if (orb.trail.length > 1) {
+          ctx.save();
+          for (let i = 1; i < orb.trail.length; i++) {
+            const p0 = orb.trail[i - 1];
+            const p1 = orb.trail[i];
+            ctx.strokeStyle = `rgba(110, 231, 183, ${(i / orb.trail.length) * 0.45})`;
+            ctx.lineWidth = (i / orb.trail.length) * 4;
+            ctx.beginPath();
+            ctx.moveTo(p0.x, p0.y);
+            ctx.lineTo(p1.x, p1.y);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
+        // Draw orb core
+        ctx.save();
+        ctx.shadowColor = '#6ee7b7';
+        ctx.shadowBlur = 14;
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(orb.x, orb.y, orb.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 5. Draw Live Sheet Music at Bottom
+      drawSheetMusic();
+
+      requestAnimationFrame(animate);
+    }
+
+    // HUD Controls
+    document.getElementById('btnSpawn').addEventListener('click', () => {
+      ensureAudio();
+      spawnOrb();
+    });
+
+    document.getElementById('btnClearOrbs').addEventListener('click', () => {
+      orbs.length = 0;
+    });
+
+    const btnMotion = document.getElementById('btnMotion');
+    btnMotion.addEventListener('click', () => {
+      motionEnabled = !motionEnabled;
+      btnMotion.textContent = `Motion: ${motionEnabled ? 'On' : 'Paused'}`;
+      btnMotion.classList.toggle('active', motionEnabled);
+    });
+
+    const btnChord = document.getElementById('btnChord');
+    btnChord.addEventListener('click', () => {
+      currentTuningIdx = (currentTuningIdx + 1) % TUNINGS.length;
+      btnChord.textContent = `Tuning: ${TUNINGS[currentTuningIdx].name}`;
+      initLayout();
+    });
+
+    document.getElementById('btnClearSheet').addEventListener('click', () => {
+      sheetNotes.length = 0;
+    });
+
+    window.addEventListener('resize', initLayout);
+
+    // Boot with two initial orbs in motion
+    initLayout();
+    spawnOrb(width * 0.35, 160, 3.2, 3.8);
+    spawnOrb(width * 0.65, 260, -3.4, -3.1);
+    requestAnimationFrame(animate);
+  </script>
+</body>
+</html>
